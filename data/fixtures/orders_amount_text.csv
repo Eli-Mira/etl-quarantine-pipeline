@@ -1,0 +1,4 @@
+order_id,customer_id,amount,currency,status,quantity,updated_at
+ORD-000301,CUST-0002,abc,USD,placed,1,2026-04-01T09:01:00Z
+ORD-000302,CUST-0002,def,USD,placed,1,2026-04-01T09:02:00Z
+ORD-000303,CUST-0002,ghi,USD,placed,1,2026-04-01T09:03:00Z

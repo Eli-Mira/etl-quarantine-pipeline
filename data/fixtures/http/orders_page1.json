@@ -1,0 +1,23 @@
+{
+  "records": [
+    {
+      "order_id": "ORD-000401",
+      "customer_id": "CUST-0001",
+      "amount": "25.00",
+      "currency": "USD",
+      "status": "placed",
+      "quantity": "1",
+      "updated_at": "2026-05-01T09:01:00Z"
+    },
+    {
+      "order_id": "ORD-000402",
+      "customer_id": "CUST-0002",
+      "amount": "35.50",
+      "currency": "EUR",
+      "status": "paid",
+      "quantity": "2",
+      "updated_at": "2026-05-01T09:02:00Z"
+    }
+  ],
+  "next_page": 2
+}

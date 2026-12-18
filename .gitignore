@@ -1,0 +1,20 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+
+# runtime output
+data/*.duckdb
+data/*.duckdb.wal
+artifacts/
+.env
+
+# local scratch
+.tmp-smoke/
+
+# coverage
+.coverage

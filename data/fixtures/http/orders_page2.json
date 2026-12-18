@@ -1,0 +1,23 @@
+{
+  "records": [
+    {
+      "order_id": "ORD-000403",
+      "customer_id": "CUST-0003",
+      "amount": "45.00",
+      "currency": "GBP",
+      "status": "shipped",
+      "quantity": "3",
+      "updated_at": "2026-05-01T09:03:00Z"
+    },
+    {
+      "order_id": "ORD-000404",
+      "customer_id": "CUST-0003",
+      "amount": "oops",
+      "currency": "GBP",
+      "status": "shipped",
+      "quantity": "3",
+      "updated_at": "2026-05-01T09:04:00Z"
+    }
+  ],
+  "next_page": null
+}

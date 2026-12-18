@@ -1,0 +1,4 @@
+order_id,customer_id,amount,status,quantity,updated_at
+ORD-000201,CUST-0001,15.00,placed,1,2026-03-01T09:01:00Z
+ORD-000202,CUST-0001,15.00,placed,1,2026-03-01T09:02:00Z
+ORD-000203,CUST-0001,15.00,placed,1,2026-03-01T09:03:00Z

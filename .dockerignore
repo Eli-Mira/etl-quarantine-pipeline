@@ -1,0 +1,10 @@
+.git
+.venv
+.pytest_cache
+.ruff_cache
+__pycache__
+*.egg-info
+artifacts
+data/*.duckdb
+data/*.duckdb.wal
+.env

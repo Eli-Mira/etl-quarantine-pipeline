@@ -1,0 +1,20 @@
+services:
+  pipeline:
+    build: .
+    image: etl-quarantine-pipeline:local
+    environment:
+      PIPELINE_DB_PATH: /app/state/pipeline.duckdb
+      PIPELINE_ARTIFACT_DIR: /app/artifacts
+      PIPELINE_CONTRACT_PATH: /app/data/contracts/orders.json
+      PIPELINE_QUARANTINE_THRESHOLD: ${PIPELINE_QUARANTINE_THRESHOLD:-0.05}
+      PIPELINE_MAX_ATTEMPTS: ${PIPELINE_MAX_ATTEMPTS:-3}
+      PIPELINE_BACKOFF_BASE_SECONDS: ${PIPELINE_BACKOFF_BASE_SECONDS:-0.5}
+      PIPELINE_BACKOFF_MAX_SECONDS: ${PIPELINE_BACKOFF_MAX_SECONDS:-8.0}
+      PIPELINE_HTTP_TIMEOUT_SECONDS: ${PIPELINE_HTTP_TIMEOUT_SECONDS:-10.0}
+    volumes:
+      - pipeline-state:/app/state
+      - ./artifacts:/app/artifacts
+    command: ["run", "--source", "orders_csv", "--input", "data/fixtures/orders.csv"]
+
+volumes:
+  pipeline-state:
