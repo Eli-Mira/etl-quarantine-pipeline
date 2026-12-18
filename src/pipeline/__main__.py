@@ -7,16 +7,26 @@ import json
 import sys
 import uuid
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 
 from extract.csv_source import CsvSource
 from extract.http_source import HttpJsonSource, UrllibClient
-from extract.retry import RetryPolicy
+from extract.retry import RetryPolicy, parse_timestamp
 from load import store
 from pipeline.config import ConfigError, Settings
 from pipeline.contract import ContractError, SchemaContract
 from pipeline.report import build_report, render_markdown, write_artifacts
 from pipeline.runner import run_pipeline
+
+
+def _timestamp_arg(raw: str) -> datetime:
+    parsed = parse_timestamp(raw)
+    if parsed is None:
+        raise argparse.ArgumentTypeError(
+            f"expected an ISO-8601 timestamp with a timezone, got {raw!r}"
+        )
+    return parsed
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -38,6 +48,19 @@ def _build_parser() -> argparse.ArgumentParser:
     run.add_argument("--artifact-dir", type=Path, help="Directory for run reports.")
     run.add_argument("--threshold", type=float, help="Quarantine-rate breaker threshold (0-1].")
     run.add_argument("--page-size", type=int, default=100, help="Rows per page (CSV slicing).")
+    run.add_argument(
+        "--lookback",
+        type=float,
+        help="Seconds of watermark overlap so late/equal-timestamp rows are re-read "
+        "(default: PIPELINE_WATERMARK_LOOKBACK_SECONDS or 0).",
+    )
+    run.add_argument(
+        "--replay-before",
+        type=_timestamp_arg,
+        metavar="TIMESTAMP",
+        help="Re-extract from this ISO-8601 timestamp instead of the stored checkpoint "
+        "(one-run rewind; the stored checkpoint never moves backwards).",
+    )
 
     report = sub.add_parser("report", help="Render a stored run as JSON and Markdown.")
     report.add_argument("--run-id", help="Run UUID to report on.")
@@ -58,6 +81,8 @@ def _resolve_settings(args: argparse.Namespace) -> Settings:
         overrides["contract_path"] = args.contract
     if getattr(args, "threshold", None) is not None:
         overrides["quarantine_threshold"] = args.threshold
+    if getattr(args, "lookback", None) is not None:
+        overrides["watermark_lookback_seconds"] = args.lookback
     if overrides:
         settings = replace(settings, **overrides)
     settings.validate()
@@ -93,6 +118,8 @@ def _cmd_run(args: argparse.Namespace, settings: Settings) -> int:
             conn=conn,
             settings=settings,
             contract=contract,
+            lookback_seconds=settings.watermark_lookback_seconds,
+            replay_before=args.replay_before,
         )
     finally:
         conn.close()

@@ -22,6 +22,7 @@ class Settings:
     backoff_base_seconds: float
     backoff_max_seconds: float
     http_timeout_seconds: float
+    watermark_lookback_seconds: float = 0.0
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -35,6 +36,9 @@ class Settings:
             backoff_base_seconds=_float(source, "PIPELINE_BACKOFF_BASE_SECONDS", 0.5),
             backoff_max_seconds=_float(source, "PIPELINE_BACKOFF_MAX_SECONDS", 8.0),
             http_timeout_seconds=_float(source, "PIPELINE_HTTP_TIMEOUT_SECONDS", 10.0),
+            watermark_lookback_seconds=_float(
+                source, "PIPELINE_WATERMARK_LOOKBACK_SECONDS", 0.0
+            ),
         )
         settings.validate()
         return settings
@@ -52,6 +56,8 @@ class Settings:
             )
         if self.http_timeout_seconds <= 0:
             raise ConfigError("PIPELINE_HTTP_TIMEOUT_SECONDS must be > 0")
+        if self.watermark_lookback_seconds < 0:
+            raise ConfigError("PIPELINE_WATERMARK_LOOKBACK_SECONDS must be >= 0")
 
 
 def _float(env: Mapping[str, str], name: str, default: float) -> float:

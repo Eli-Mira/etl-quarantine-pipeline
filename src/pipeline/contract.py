@@ -94,8 +94,12 @@ _COMPATIBLE: dict[str, frozenset[str]] = {
 }
 
 
-def infer_type(value: Any) -> str:
-    """Infer a contract type from a raw value. Strings are parsed conservatively."""
+def infer_type(value: Any, expected_type: str | None = None) -> str:
+    """Infer a contract type from a raw value. Strings are parsed conservatively.
+
+    When the contract expects ``string``, a string value is never reclassified as a
+    number/boolean/timestamp: numeric-looking ids such as ``"123456"`` stay strings.
+    """
     if value is None:
         return "null"
     if isinstance(value, bool):
@@ -109,6 +113,8 @@ def infer_type(value: Any) -> str:
     if not isinstance(value, str):
         return "string"
     text = value.strip()
+    if expected_type == "string":
+        return "string"
     if _INT_RE.match(text):
         return "integer"
     if _DECIMAL_RE.match(text):
@@ -156,7 +162,7 @@ def detect_drift(
             events.append(DriftEvent(column.name, "missing_column", column.type, ()))
             continue
         observed = [
-            infer_type(record[column.name])
+            infer_type(record[column.name], column.type)
             for record in records
             if column.name in record and record[column.name] is not None
         ]

@@ -18,6 +18,7 @@ from extract.retry import (
     RetryableError,
     RetryPolicy,
     call_with_retry,
+    is_at_watermark,
     is_newer_than_watermark,
     max_watermark,
 )
@@ -105,17 +106,21 @@ class HttpJsonSource:
     def fetch(self, watermark: datetime | None) -> ExtractResult:
         selected: list[dict[str, Any]] = []
         filtered = 0
+        boundary = 0
+        attempts = 0
         page: int | None = 1
         pages = 0
         while page is not None:
             if pages >= MAX_PAGES:
                 raise ExtractionError(f"pagination exceeded {MAX_PAGES} pages for {self.base_url}")
             url = self._page_url(page, watermark)
-            payload = call_with_retry(
-                lambda url=url: self.client.get_json(url, self.timeout),
-                self.policy,
-                self._sleep,
-            )
+
+            def get(url: str = url) -> dict[str, Any]:
+                nonlocal attempts
+                attempts += 1
+                return self.client.get_json(url, self.timeout)
+
+            payload = call_with_retry(get, self.policy, self._sleep)
             raw_records, next_page = self._parse_page(payload, url)
             pages += 1
             for record in raw_records:
@@ -123,14 +128,17 @@ class HttpJsonSource:
                     selected.append(record)
                 else:
                     filtered += 1
+                    if is_at_watermark(record.get("updated_at"), watermark):
+                        boundary += 1
             page = next_page
         records = tuple(selected)
         return ExtractResult(
             records=records,
             pages=pages,
-            requests=pages,
+            requests=attempts,
             max_watermark=max_watermark(records),
             filtered_rows=filtered,
+            boundary_rows=boundary,
         )
 
     def _page_url(self, page: int, watermark: datetime | None) -> str:

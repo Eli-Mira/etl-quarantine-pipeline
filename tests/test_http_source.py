@@ -7,13 +7,13 @@ import threading
 import urllib.parse
 from datetime import UTC
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 from extract.http_source import HttpJsonSource, UrllibClient
 from extract.retry import ExtractionError, RateLimitError, RetryableError, RetryPolicy
+from tests.conftest import FIXTURES
 
 
 class FakeClient:
@@ -64,6 +64,8 @@ def test_paginates_and_applies_watermark() -> None:
     result = source.fetch(watermark)
     assert [record["order_id"] for record in result.records] == ["ORD-000003", "ORD-000004"]
     assert result.filtered_rows == 2
+    # The row exactly at the watermark is a boundary row: dropped, but counted.
+    assert result.boundary_rows == 1
     assert result.pages == 2
     assert result.requests == 2
     assert result.max_watermark == datetime(2026, 5, 1, 9, 4, tzinfo=UTC)
@@ -98,7 +100,8 @@ def test_transient_503_is_retried_with_fake_sleep() -> None:
     )
     result = source.fetch(None)
     assert len(result.records) == 1
-    assert result.requests == 1
+    # requests counts every HTTP attempt, including the two retries.
+    assert result.requests == 3
     assert slept == [0.5, 1.0]
 
 
@@ -273,7 +276,7 @@ def test_urllib_client_unreachable_host_is_retryable() -> None:
 
 
 def test_http_fixture_pages_can_be_served_by_fake_client() -> None:
-    fixtures = Path("data/fixtures/http")
+    fixtures = FIXTURES / "http"
     pages = [
         json.loads((fixtures / name).read_text(encoding="utf-8"))
         for name in ("orders_page1.json", "orders_page2.json")

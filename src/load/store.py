@@ -66,6 +66,7 @@ SCHEMA_STATEMENTS: tuple[str, ...] = (
         drift_detected BOOLEAN NOT NULL,
         checkpoint_before TIMESTAMPTZ,
         checkpoint_after TIMESTAMPTZ,
+        watermark_clamped BOOLEAN NOT NULL,
         started_at TIMESTAMPTZ NOT NULL,
         finished_at TIMESTAMPTZ NOT NULL,
         duration_ms INTEGER NOT NULL,
@@ -106,6 +107,7 @@ class RunRecord:
     finished_at: datetime
     duration_ms: int
     error_message: str | None = None
+    watermark_clamped: bool = False
 
 
 def connect(db_path: Path) -> duckdb.DuckDBPyConnection:
@@ -173,6 +175,11 @@ def set_checkpoint(
 
 
 def upsert_orders(conn: duckdb.DuckDBPyConnection, orders: Sequence[Order]) -> int:
+    """Upsert orders by key, never regressing a newer stored row.
+
+    Returns the number of distinct order keys persisted, which is what the
+    ``orders`` table holds afterwards even when a batch repeats a key.
+    """
     if not orders:
         return 0
     rows = [
@@ -198,10 +205,11 @@ def upsert_orders(conn: duckdb.DuckDBPyConnection, orders: Sequence[Order]) -> i
             status = excluded.status,
             quantity = excluded.quantity,
             updated_at = excluded.updated_at
+        WHERE excluded.updated_at >= orders.updated_at
         """,
         rows,
     )
-    return len(rows)
+    return len({order.order_id for order in orders})
 
 
 def quarantine_id(run_id: uuid.UUID, record_hash: str) -> uuid.UUID:
@@ -216,9 +224,14 @@ def insert_quarantine(
     rejected: Sequence[RejectedRecord],
     quarantined_at: datetime,
 ) -> int:
-    """Insert rejected rows. A replay with the same run_id and payload is a no-op."""
+    """Insert rejected rows and return how many were actually stored.
+
+    A replay with the same run_id and payload inserts nothing, so the return
+    value is the real inserted count, not the number of rows attempted.
+    """
     if not rejected:
         return 0
+    before = count_quarantine(conn, run_id)
     rows = [
         (
             quarantine_id(run_id, record.record_hash),
@@ -242,7 +255,7 @@ def insert_quarantine(
         """,
         rows,
     )
-    return len(rows)
+    return count_quarantine(conn, run_id) - before
 
 
 def record_drift_events(
@@ -285,8 +298,9 @@ def record_run(conn: duckdb.DuckDBPyConnection, run: RunRecord) -> None:
         INSERT INTO pipeline_runs
             (run_id, source_name, status, rows_read, pages_read, requests_made, filtered_rows,
              valid_rows, loaded_rows, quarantined_rows, drift_detected, checkpoint_before,
-             checkpoint_after, started_at, finished_at, duration_ms, error_message)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             checkpoint_after, watermark_clamped, started_at, finished_at, duration_ms,
+             error_message)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (run_id) DO NOTHING
         """,
         [
@@ -303,6 +317,7 @@ def record_run(conn: duckdb.DuckDBPyConnection, run: RunRecord) -> None:
             run.drift_detected,
             run.checkpoint_before,
             run.checkpoint_after,
+            run.watermark_clamped,
             run.started_at,
             run.finished_at,
             run.duration_ms,

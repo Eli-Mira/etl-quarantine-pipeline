@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -55,7 +56,7 @@ class RejectedRecord:
 class Checkpoint:
     source_name: str
     last_watermark: datetime | None
-    last_run_id: Any | None
+    last_run_id: uuid.UUID | None
     updated_at: datetime
 
 

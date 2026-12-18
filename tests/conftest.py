@@ -50,7 +50,7 @@ class FakeClock:
 
     def __init__(
         self,
-        start: datetime = datetime(2026, 1, 1, tzinfo=UTC),
+        start: datetime = datetime(2026, 2, 1, tzinfo=UTC),
         step: timedelta = timedelta(milliseconds=250),
     ) -> None:
         self._current = start

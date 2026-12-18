@@ -7,7 +7,12 @@ from datetime import datetime
 from pathlib import Path
 
 from extract.base import ExtractResult
-from extract.retry import ExtractionError, is_newer_than_watermark, max_watermark
+from extract.retry import (
+    ExtractionError,
+    is_at_watermark,
+    is_newer_than_watermark,
+    max_watermark,
+)
 
 
 class CsvSource:
@@ -28,11 +33,14 @@ class CsvSource:
         rows = self._read_rows()
         selected: list[dict[str, str]] = []
         filtered = 0
+        boundary = 0
         for row in rows:
             if is_newer_than_watermark(row.get("updated_at"), watermark):
                 selected.append(row)
             else:
                 filtered += 1
+                if is_at_watermark(row.get("updated_at"), watermark):
+                    boundary += 1
         pages = self._slice_pages(selected)
         records = tuple(row for page in pages for row in page)
         return ExtractResult(
@@ -41,6 +49,7 @@ class CsvSource:
             requests=0,
             max_watermark=max_watermark(records),
             filtered_rows=filtered,
+            boundary_rows=boundary,
         )
 
     def _read_rows(self) -> list[dict[str, str]]:

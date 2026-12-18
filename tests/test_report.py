@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import uuid
 from pathlib import Path
@@ -12,7 +13,7 @@ from extract.csv_source import CsvSource
 from load import store
 from pipeline.report import build_report, render_markdown, status_exit_code, write_artifacts
 from pipeline.runner import run_pipeline
-from tests.conftest import FIXTURES, FakeClock, make_settings
+from tests.conftest import FIXTURES, FakeClock, make_settings, order_row
 
 
 def test_status_exit_code_mapping() -> None:
@@ -41,6 +42,41 @@ def test_build_report_matches_live_summary(contract, tmp_path: Path) -> None:
     assert rebuilt["status"] == "completed"
     assert rebuilt["rows_read"] == 21
     assert rebuilt["quarantine_rate"] == round(1 / 21, 6)
+
+
+def test_build_report_matches_live_summary_for_multi_column_drift(
+    contract, tmp_path: Path
+) -> None:
+    rows = []
+    for index in range(1, 4):
+        row = order_row(index)
+        row["amount"] = "not-a-number"
+        del row["currency"]
+        rows.append(row)
+    csv_path = tmp_path / "multi_drift.csv"
+    with csv_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+
+    settings = make_settings(tmp_path)
+    with store.connect(settings.db_path) as conn:
+        outcome = run_pipeline(
+            CsvSource(csv_path, name="orders_drift"),
+            source_name="orders_drift",
+            conn=conn,
+            settings=settings,
+            contract=contract,
+            clock=FakeClock(),
+        )
+        rebuilt = build_report(conn, uuid.UUID(outcome.summary["run_id"]))
+
+    # Live and rebuilt drift events share one order: column name, then drift type.
+    assert [event["column"] for event in outcome.summary["drift_events"]] == [
+        "amount",
+        "currency",
+    ]
+    assert rebuilt == outcome.summary
 
 
 def test_build_report_unknown_run_raises(tmp_path: Path) -> None:

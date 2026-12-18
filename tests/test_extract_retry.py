@@ -14,7 +14,9 @@ from extract.retry import (
     RateLimitError,
     RetryableError,
     RetryPolicy,
+    apply_lookback,
     call_with_retry,
+    is_at_watermark,
     is_newer_than_watermark,
     max_watermark,
     parse_timestamp,
@@ -190,6 +192,18 @@ def test_watermark_comparisons() -> None:
     assert is_newer_than_watermark("2026-01-10T09:00:01Z", None) is True
     # Unparseable timestamps are kept so validation can quarantine them.
     assert is_newer_than_watermark("garbage", watermark) is True
+
+
+def test_lookback_widens_watermark_and_boundary_detection() -> None:
+    watermark = datetime(2026, 1, 10, 9, 0, tzinfo=UTC)
+    assert apply_lookback(watermark, 60) == datetime(2026, 1, 10, 8, 59, tzinfo=UTC)
+    assert apply_lookback(watermark, 0) is watermark
+    assert apply_lookback(None, 60) is None
+    # Boundary rows are exactly at the watermark; they are dropped by the strict ">".
+    assert is_at_watermark("2026-01-10T09:00:00Z", watermark) is True
+    assert is_at_watermark("2026-01-10T09:00:01Z", watermark) is False
+    assert is_at_watermark("garbage", watermark) is False
+    assert is_at_watermark("2026-01-10T09:00:00Z", None) is False
 
 
 def test_max_watermark_ignores_bad_timestamps() -> None:

@@ -314,6 +314,44 @@ def test_missing_input_file_is_failed_extraction(
     assert summary["error_message"]
 
 
+def test_run_replay_before_and_lookback_reread_old_rows(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    common = _common_args(tmp_path)
+    input_args = ["--source", "orders_csv", "--input", str(FIXTURES / "orders.csv")]
+
+    code, out, _ = _run_cli(capsys, ["run", *input_args, *common], monkeypatch)
+    assert code == 0
+    assert json.loads(out)["filtered_rows"] == 0
+
+    # A plain rerun filters every row: all timestamps are at or below the checkpoint.
+    code, out, _ = _run_cli(capsys, ["run", *input_args, *common], monkeypatch)
+    assert code == 0
+    assert json.loads(out)["filtered_rows"] == 21
+
+    # --replay-before re-delivers the input for one run without moving the checkpoint back.
+    code, out, _ = _run_cli(
+        capsys,
+        ["run", *input_args, "--replay-before", "2026-01-01T00:00:00Z", *common],
+        monkeypatch,
+    )
+    assert code == 0
+    replayed = json.loads(out)
+    assert replayed["filtered_rows"] == 0
+    assert replayed["rows_read"] == 21
+
+    # --lookback widens the watermark by the given number of seconds.
+    code, out, _ = _run_cli(
+        capsys,
+        ["run", *input_args, "--lookback", "86400", *common],
+        monkeypatch,
+    )
+    assert code == 0
+    assert json.loads(out)["filtered_rows"] == 0
+
+
 def test_build_source_selects_http_or_csv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     settings = Settings.from_env({})
     http_source = _build_source("https://example.test/orders", "api", settings, 50)

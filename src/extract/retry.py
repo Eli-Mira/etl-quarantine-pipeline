@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 
@@ -81,6 +81,25 @@ def is_newer_than_watermark(value: Any, watermark: datetime | None) -> bool:
     if watermark is None:
         return True
     return timestamp > watermark
+
+
+def is_at_watermark(value: Any, watermark: datetime | None) -> bool:
+    """True when ``value`` parses to exactly the watermark (a boundary row)."""
+    if watermark is None:
+        return False
+    timestamp = parse_timestamp(value)
+    return timestamp is not None and timestamp == watermark
+
+
+def apply_lookback(watermark: datetime | None, lookback_seconds: float) -> datetime | None:
+    """Widen ``watermark`` by ``lookback_seconds`` so late and equal-timestamp rows re-read.
+
+    The extractors still filter strictly ``>`` against the returned watermark, so a
+    lookback of zero preserves the exact old behavior.
+    """
+    if watermark is None or lookback_seconds <= 0:
+        return watermark
+    return watermark - timedelta(seconds=lookback_seconds)
 
 
 def max_watermark(records: tuple[dict[str, Any], ...]) -> datetime | None:

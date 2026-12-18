@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +20,7 @@ from pipeline.runner import (
     EXIT_EXTRACTION_FAILED,
     EXIT_OK,
     EXIT_SCHEMA_DRIFT,
+    MAX_WATERMARK_SKEW_SECONDS,
     STATUS_BREAKER,
     STATUS_COMPLETED,
     STATUS_DRIFT,
@@ -53,6 +54,7 @@ def _extract(
     pages: int = 1,
     requests: int = 0,
     filtered: int = 0,
+    boundary: int = 0,
     max_wm: datetime | None = None,
 ) -> ExtractResult:
     return ExtractResult(
@@ -61,6 +63,7 @@ def _extract(
         requests=requests,
         max_watermark=max_wm,
         filtered_rows=filtered,
+        boundary_rows=boundary,
     )
 
 
@@ -159,6 +162,117 @@ def test_watermark_filters_prior_rows_and_advances_from_previous_checkpoint(
     assert summary["pages_read"] == 2
     assert summary["requests_made"] == 2
     assert store.count_orders(conn) == 2
+
+
+def test_lookback_widens_the_fetch_watermark(
+    conn: duckdb.DuckDBPyConnection, settings, contract: SchemaContract
+) -> None:
+    _run(conn, settings, contract, ScriptedSource(_extract([order_row(1)], max_wm=T_0921)))
+    overlapping = ScriptedSource(_extract([], max_wm=None))
+    outcome = run_pipeline(
+        overlapping,
+        source_name="orders_csv",
+        conn=conn,
+        settings=settings,
+        contract=contract,
+        clock=FakeClock(),
+        lookback_seconds=60.0,
+    )
+    assert overlapping.calls == [datetime(2026, 1, 10, 9, 20, tzinfo=UTC)]
+    assert outcome.exit_code == EXIT_OK
+
+
+def test_boundary_rows_at_the_watermark_are_reported(
+    conn: duckdb.DuckDBPyConnection,
+    settings,
+    contract: SchemaContract,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    outcome = _run(
+        conn, settings, contract, ScriptedSource(_extract([], filtered=2, boundary=2))
+    )
+    assert outcome.exit_code == EXIT_OK
+    assert "2 row(s) at the watermark boundary" in capsys.readouterr().err
+
+
+def test_replay_before_rewinds_extraction_and_reloads_quarantined_row(
+    conn: duckdb.DuckDBPyConnection, settings, contract: SchemaContract
+) -> None:
+    bad = _run(
+        conn,
+        settings,
+        contract,
+        ScriptedSource(_extract([order_row(1, amount="-1")], max_wm=T_0921)),
+    )
+    assert bad.exit_code == EXIT_CIRCUIT_BREAKER
+    assert store.count_quarantine(conn, uuid.UUID(bad.summary["run_id"])) == 1
+    checkpoint = store.get_checkpoint(conn, "orders_csv")
+    assert checkpoint is not None and checkpoint.last_watermark == T_0921
+
+    replay_from = datetime(2026, 1, 10, 9, 0, tzinfo=UTC)
+    fixed = ScriptedSource(_extract([order_row(1, amount="10.00")], max_wm=T_0921))
+    outcome = run_pipeline(
+        fixed,
+        source_name="orders_csv",
+        conn=conn,
+        settings=settings,
+        contract=contract,
+        clock=FakeClock(),
+        replay_before=replay_from,
+    )
+    assert fixed.calls == [replay_from]
+    assert outcome.exit_code == EXIT_OK
+    assert store.count_orders(conn) == 1
+    # The rewind is one-run only: the stored checkpoint never moves backwards.
+    checkpoint = store.get_checkpoint(conn, "orders_csv")
+    assert checkpoint is not None and checkpoint.last_watermark == T_0921
+
+
+def test_far_future_timestamp_is_clamped_to_now_plus_skew(
+    conn: duckdb.DuckDBPyConnection, settings, contract: SchemaContract
+) -> None:
+    future = datetime(2035, 1, 1, tzinfo=UTC)
+    outcome = run_pipeline(
+        ScriptedSource(
+            _extract([order_row(1, updated_at="2035-01-01T00:00:00Z")], max_wm=future)
+        ),
+        source_name="orders_csv",
+        conn=conn,
+        settings=settings,
+        contract=contract,
+        clock=FakeClock(start=datetime(2026, 1, 1, tzinfo=UTC)),
+    )
+    summary = outcome.summary
+    assert outcome.exit_code == EXIT_OK
+    assert summary["watermark_clamped"] is True
+    finished = datetime.fromisoformat(summary["finished_at"])
+    ceiling = finished + timedelta(seconds=MAX_WATERMARK_SKEW_SECONDS)
+    assert datetime.fromisoformat(summary["checkpoint_after"]) == ceiling
+    checkpoint = store.get_checkpoint(conn, "orders_csv")
+    assert checkpoint is not None and checkpoint.last_watermark == ceiling
+    # The clamp is persisted for the report and rendered in the artifact.
+    run_row = store.get_run(conn, uuid.UUID(summary["run_id"]))
+    assert run_row["watermark_clamped"] is True
+    markdown = (settings.artifact_dir / f"{summary['run_id']}.md").read_text(encoding="utf-8")
+    assert "Clamped to now + allowed clock skew" in markdown
+    # Only the checkpoint is clamped; the row itself still loads.
+    assert store.count_orders(conn) == 1
+
+
+def test_repeated_rows_collapse_to_one_loaded_row(
+    conn: duckdb.DuckDBPyConnection, settings, contract: SchemaContract
+) -> None:
+    outcome = _run(
+        conn,
+        settings,
+        contract,
+        ScriptedSource(_extract([order_row(1), order_row(1)], max_wm=T_0921)),
+    )
+    summary = outcome.summary
+    assert summary["valid_rows"] == 2
+    # loaded_rows counts distinct order keys actually stored, matching orders.
+    assert summary["loaded_rows"] == 1
+    assert store.count_orders(conn) == 1
 
 
 def test_checkpoint_never_moves_backwards(
@@ -511,13 +625,14 @@ def test_contract_and_settings_are_loaded_from_real_files(
     assert contract.table == "orders"
     settings = make_settings(tmp_path)
     assert settings.contract_path == CONTRACT_PATH
-    # An ExtractionError subclass that is not an Exception instance fails cleanly.
-    outcome = run_pipeline(
-        ScriptedSource(ExtractionError("bad csv")),
-        source_name="x",
-        conn=store.connect(tmp_path / "c.duckdb"),
-        settings=settings,
-        contract=contract,
-        clock=FakeClock(),
-    )
+    # A failing extraction is recorded as failed_extraction instead of being raised.
+    with store.connect(tmp_path / "c.duckdb") as conn:
+        outcome = run_pipeline(
+            ScriptedSource(ExtractionError("bad csv")),
+            source_name="x",
+            conn=conn,
+            settings=settings,
+            contract=contract,
+            clock=FakeClock(),
+        )
     assert outcome.exit_code == EXIT_EXTRACTION_FAILED

@@ -44,6 +44,7 @@ def build_report(conn: duckdb.DuckDBPyConnection, run_id: uuid.UUID) -> dict[str
         "quarantine_breakdown": store.get_quarantine_breakdown(conn, run_id),
         "checkpoint_before": _iso(row["checkpoint_before"]),
         "checkpoint_after": _iso(row["checkpoint_after"]),
+        "watermark_clamped": bool(row["watermark_clamped"]),
         "started_at": _iso(row["started_at"]),
         "finished_at": _iso(row["finished_at"]),
         "duration_ms": int(row["duration_ms"]),
@@ -93,6 +94,12 @@ def render_markdown(summary: dict[str, Any]) -> str:
         f"- After: `{summary['checkpoint_after'] or '(none)'}`",
         "",
     ]
+    if summary.get("watermark_clamped"):
+        lines.insert(
+            -1,
+            "- Clamped to now + allowed clock skew: a far-future `updated_at` "
+            "was ignored for the checkpoint",
+        )
     if summary["error_message"]:
         lines += ["## Error", "", f"`{summary['error_message']}`", ""]
     if summary["drift_events"]:

@@ -14,6 +14,7 @@ class ExtractResult:
     requests: int
     max_watermark: datetime | None
     filtered_rows: int
+    boundary_rows: int = 0
 
 
 class Source(Protocol):

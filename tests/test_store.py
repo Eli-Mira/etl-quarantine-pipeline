@@ -150,6 +150,17 @@ def test_upsert_orders_is_idempotent_and_updates_on_conflict(
     assert row == ("shipped", Decimal("25.50"), 4)
 
 
+def test_upsert_orders_does_not_regress_newer_row_on_older_replay(
+    conn: duckdb.DuckDBPyConnection,
+) -> None:
+    store.upsert_orders(conn, [_order("ORD-000001", status="shipped", updated_at=T1)])
+    store.upsert_orders(conn, [_order("ORD-000001", status="placed", updated_at=T0)])
+    row = conn.execute(
+        "SELECT status, updated_at FROM orders WHERE order_id = 'ORD-000001'"
+    ).fetchone()
+    assert row == ("shipped", T1)
+
+
 def test_upsert_orders_empty_is_noop(conn: duckdb.DuckDBPyConnection) -> None:
     assert store.upsert_orders(conn, []) == 0
     assert store.count_orders(conn) == 0
@@ -164,12 +175,31 @@ def test_quarantine_replay_same_run_is_idempotent(conn: duckdb.DuckDBPyConnectio
     assert store.count_quarantine(conn) == 1
 
     # Same run_id + same payload hash: DO NOTHING, no duplicate row and no error.
-    store.insert_quarantine(
+    assert store.insert_quarantine(
         conn, run_id=run_id, source_name="s", rejected=rejected, quarantined_at=T1
-    )
+    ) == 0
     assert store.count_quarantine(conn) == 1
     stored_id = conn.execute("SELECT id FROM quarantine_records").fetchone()[0]
     assert stored_id == store.quarantine_id(run_id, "abc123")
+
+
+def test_insert_quarantine_returns_actual_inserted_count(
+    conn: duckdb.DuckDBPyConnection,
+) -> None:
+    run_id = uuid.uuid4()
+    duplicate = _rejected({"order_id": "ORD-1"}, digest="same")
+    # Two identical rows in one batch collapse to one stored row.
+    assert store.insert_quarantine(
+        conn,
+        run_id=run_id,
+        source_name="s",
+        rejected=[duplicate, duplicate],
+        quarantined_at=T0,
+    ) == 1
+    assert store.insert_quarantine(
+        conn, run_id=run_id, source_name="s", rejected=[duplicate], quarantined_at=T1
+    ) == 0
+    assert store.count_quarantine(conn, run_id) == 1
 
 
 def test_quarantine_different_payload_or_run_creates_new_rows(

@@ -73,8 +73,11 @@ Use **row-level quarantine with a batch-level safety valve**:
   is an operational workflow; this repository only guarantees capture,
   reporting, and idempotent writes.
 - The circuit breaker advances the watermark even though no valid rows loaded.
-  Recovering those rows requires replaying the source input explicitly rather
-  than relying on the checkpoint.
+  Recovering those rows requires replaying the source input explicitly
+  (`--replay-before <ts>`, or `--lookback` for an overlap window) rather than
+  relying on the checkpoint. The rewind is one run only: the stored checkpoint
+  never moves backwards, and re-reads are safe because upserts keep the newest
+  row per key and quarantine is unique per `(run_id, record_hash)`.
 
 ## Alternatives considered
 

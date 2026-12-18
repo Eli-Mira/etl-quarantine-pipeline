@@ -93,6 +93,17 @@ def test_infer_type(value: object, expected: str) -> None:
     assert infer_type(value) == expected
 
 
+def test_numeric_looking_string_ids_are_not_drift() -> None:
+    contract = SchemaContract.from_dict(
+        {"version": 1, "table": "t", "required_columns": {"id": "string"}}
+    )
+    events = detect_drift(contract, [{"id": "123456"}, {"id": "789012"}])
+    assert events == ()
+    assert infer_type("123456", "string") == "string"
+    # Without a contract hint the conservative inference is unchanged.
+    assert infer_type("123456") == "integer"
+
+
 def test_drift_missing_column() -> None:
     contract = SchemaContract.from_dict(
         {"version": 1, "table": "t", "required_columns": {"a": "string", "b": "integer"}}

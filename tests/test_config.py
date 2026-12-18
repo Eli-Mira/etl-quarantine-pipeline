@@ -19,6 +19,7 @@ def test_defaults_when_env_is_empty() -> None:
     assert settings.backoff_base_seconds == 0.5
     assert settings.backoff_max_seconds == 8.0
     assert settings.http_timeout_seconds == 10.0
+    assert settings.watermark_lookback_seconds == 0.0
 
 
 def test_all_values_read_from_env() -> None:
@@ -31,6 +32,7 @@ def test_all_values_read_from_env() -> None:
         "PIPELINE_BACKOFF_BASE_SECONDS": "0.1",
         "PIPELINE_BACKOFF_MAX_SECONDS": "1.5",
         "PIPELINE_HTTP_TIMEOUT_SECONDS": "2.5",
+        "PIPELINE_WATERMARK_LOOKBACK_SECONDS": "90",
     }
     settings = Settings.from_env(env)
     assert settings.db_path == Path("/tmp/x.duckdb")
@@ -41,6 +43,7 @@ def test_all_values_read_from_env() -> None:
     assert settings.backoff_base_seconds == 0.1
     assert settings.backoff_max_seconds == 1.5
     assert settings.http_timeout_seconds == 2.5
+    assert settings.watermark_lookback_seconds == 90.0
 
 
 @pytest.mark.parametrize(
@@ -54,6 +57,8 @@ def test_all_values_read_from_env() -> None:
         ("PIPELINE_BACKOFF_BASE_SECONDS", "0", "> 0"),
         ("PIPELINE_BACKOFF_MAX_SECONDS", "0.1", ">="),
         ("PIPELINE_HTTP_TIMEOUT_SECONDS", "-1", "> 0"),
+        ("PIPELINE_WATERMARK_LOOKBACK_SECONDS", "-1", ">= 0"),
+        ("PIPELINE_WATERMARK_LOOKBACK_SECONDS", "x", "must be a number"),
     ],
 )
 def test_invalid_env_rejected(name: str, value: str, message: str) -> None:

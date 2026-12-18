@@ -20,7 +20,8 @@ structurally wrong or the rejection rate crosses a configurable threshold.
 ## What it does
 
 - **Incremental extraction** from local CSV files and paginated HTTP JSON, with a
-  pluggable HTTP client, watermark filtering on `updated_at`, bounded retries,
+  pluggable HTTP client, watermark filtering on `updated_at` (strict, with an
+  optional lookback overlap for late and equal-timestamp rows), bounded retries,
   exponential backoff, and `429 Retry-After` handling.
 - **Strict row validation** with Pydantic v2 (`extra="forbid"`, timezone-aware
   timestamps, bounded `Decimal` amount, `Literal` currency/status, regex ids).
@@ -40,7 +41,7 @@ structurally wrong or the rejection rate crosses a configurable threshold.
 - **Run reports**: `pipeline report --run-id <uuid>` (or `--latest`) rebuilds the
   same summary from `pipeline_runs`, writes `artifacts/<run_id>.json` and
   `artifacts/<run_id>.md`, and prints Markdown.
-- **Offline test suite**: 169 tests covering validation boundaries, watermark
+- **Offline test suite**: 183 tests covering validation boundaries, watermark
   logic, retries and backoff with an injected sleep function, drift, breaker,
   replay idempotency, reporting, and CLI exit codes.
 
@@ -78,7 +79,8 @@ Request path for one `run`:
 5. If the rate exceeds the threshold, persist rejected rows and the checkpoint,
    load nothing, and exit `2`. Otherwise upsert valid rows, quarantine rejected
    rows, advance the checkpoint to the max of the previous watermark and the
-   batch's max `updated_at`, and exit `0`.
+   batch's max `updated_at` (clamped to now plus 5 minutes of allowed clock
+   skew), and exit `0`.
 6. Persist the run summary in `pipeline_runs` inside the same transaction as the
    data writes, and write JSON/Markdown artifacts.
 
@@ -137,6 +139,8 @@ python -m pipeline report (--run-id <uuid> | --latest) [options]
 | `--artifact-dir` | `run`, `report` | `artifacts` | `PIPELINE_ARTIFACT_DIR` |
 | `--threshold` | `run` | `0.05` | `PIPELINE_QUARANTINE_THRESHOLD` |
 | `--page-size` | `run` | `100` | — |
+| `--lookback` | `run` | `0` | `PIPELINE_WATERMARK_LOOKBACK_SECONDS` |
+| `--replay-before` | `run` | — | — |
 | `--run-id` | `report` | — | — |
 | `--latest` | `report` | — | — |
 
@@ -185,7 +189,8 @@ ids, and durations vary per invocation):
   "source": "orders_csv",
   "started_at": "2026-12-18T05:56:34.659124+00:00",
   "status": "completed",
-  "valid_rows": 20
+  "valid_rows": 20,
+  "watermark_clamped": false
 }
 ```
 
@@ -232,6 +237,21 @@ the dirty batch that trips the breaker:
 | customer_id: String should match pattern '^CUST-\d{4}$' | 1 |
 ```
 
+Row accounting mixes two kinds of number, on purpose:
+
+- `rows_read`, `valid_rows`, and `quarantined_rows` count rows *processed* by
+  validation. `quarantine_rate` is computed from these, so a duplicate bad row
+  still counts against the breaker.
+- `loaded_rows` counts distinct order keys actually written to `orders`, and the
+  quarantine breakdown counts rows actually stored. Identical duplicates inside
+  one run therefore collapse: two copies of one order store a single `orders`
+  row (`loaded_rows` is 1), and two copies of one rejected payload store a
+  single quarantine row under `UNIQUE(run_id, record_hash)`.
+
+`duration_ms` covers extraction, drift detection, validation, and the
+breaker/load decision. The persistence transaction and artifact writing happen
+after `finished_at`, so they are not included.
+
 ### HTTP JSON source
 
 `--input https://host/orders` calls:
@@ -261,7 +281,8 @@ and expects pages shaped like `data/fixtures/http/orders_page1.json`:
 
 Pagination follows `next_page` until `null` (capped at 1000 pages). The client is
 a small `HttpClient` protocol, so tests and callers can inject a deterministic
-client instead of opening sockets.
+client instead of opening sockets. `pages_read` counts successful pages while
+`requests_made` counts every HTTP attempt, including retries.
 
 ### Schema contract
 
@@ -326,8 +347,10 @@ batch-level safety valve**.
   Given up: quarantine grows with each new run that sees the same bad payload.
 - **Single-file DuckDB.** Gained: zero external services, fast offline tests, one
   file to back up. Given up: one writer at a time and no horizontal scaling;
-  DuckDB is not a multi-writer serving warehouse. `pytz` is included because
-  DuckDB's Python binding requires it for `TIMESTAMPTZ` parameters.
+  DuckDB is not a multi-writer serving warehouse. `pytz` is kept because
+  DuckDB's Python binding imports it when binding `TIMESTAMPTZ` parameters
+  (verified: the insert fails with `Required module 'pytz' failed to import`
+  when it is unavailable), even though the binding does not declare it.
 
 ### Limitations
 
@@ -340,6 +363,19 @@ batch-level safety valve**.
   network-free.
 - There is no automatic repair/re-drive command for quarantined rows, no
   dead-letter retention policy, and no compaction of old quarantine rows.
+- The watermark filter is strict (`updated_at > watermark`): a row exactly at
+  the checkpoint, or one that arrives late with an older timestamp, is not
+  re-read by default and is silently dropped unless re-delivered. `--lookback
+  <seconds>` (or `PIPELINE_WATERMARK_LOOKBACK_SECONDS`) widens extraction to
+  `checkpoint - lookback`; re-reads are safe because the orders upsert keeps
+  the newest row per key and quarantine is unique per `(run_id, record_hash)`.
+  Rows filtered exactly at the effective watermark are counted and reported as
+  a warning on stderr. The checkpoint itself stays a single timestamp: there is
+  no composite `(updated_at, id)` watermark yet, so a row that arrives late
+  beyond the lookback window still needs an explicit `--replay-before`.
+- A far-future `updated_at` cannot poison the checkpoint: advancement is
+  clamped to now plus 5 minutes of clock skew and the summary records
+  `watermark_clamped: true`. The row itself is still validated and loaded.
 - The CSV source reads the whole file before slicing pages; page counts are
   reported for accounting but do not reduce memory for large CSV files.
 - Drift detection compares types over the extracted batch; it does not read a
@@ -371,7 +407,7 @@ Test suite measured with `make test` (pytest, offline, no Docker):
 
 | Command | Result |
 | --- | --- |
-| `make test` | 169 passed in 13.42s |
+| `make test` | 183 passed in 14.00s |
 | `make lint` | `All checks passed!` |
 
 The retry/backoff tests use a fake clock (injected `sleep` callable), and the
@@ -382,12 +418,12 @@ network latency or provider retry behavior.
 
 | Failure | Detection | Behavior | Recovery |
 | --- | --- | --- | --- |
-| Invalid cell in a row (negative amount, unknown currency, bad id, naive timestamp, extra key) | Pydantic v2 row validation | Row written to `quarantine_records` with raw payload, summary reason, field errors, and hash; run continues if rate ≤ threshold | Fix upstream and replay the input; query `quarantine_records` by `run_id` |
-| Quarantine rate > threshold | `quarantined_rows / rows_read > PIPELINE_QUARANTINE_THRESHOLD` | Status `aborted_circuit_breaker`, exit `2`; quarantine rows, run record, and advanced checkpoint committed; `loaded_rows=0` | Investigate quarantine breakdown, fix source/systemic issue, replay the batch explicitly (checkpoint already advanced) |
+| Invalid cell in a row (negative amount, unknown currency, bad id, naive timestamp, extra key) | Pydantic v2 row validation | Row written to `quarantine_records` with raw payload, summary reason, field errors, and hash; run continues if rate ≤ threshold | Fix upstream and replay with `--replay-before <ts>` (or `--lookback`); query `quarantine_records` by `run_id` |
+| Quarantine rate > threshold | `quarantined_rows / rows_read > PIPELINE_QUARANTINE_THRESHOLD` | Status `aborted_circuit_breaker`, exit `2`; quarantine rows, run record, and advanced checkpoint committed; `loaded_rows=0` | Investigate quarantine breakdown, fix source/systemic issue, replay the batch with `--replay-before <ts>` (the checkpoint already advanced, so a plain rerun filters it out) |
 | Missing required column | Contract drift check on extracted batch | Status `aborted_schema_drift`, exit `3`; drift event persisted; checkpoint unchanged; no validation or load | Fix upstream or update `data/contracts/orders.json`, then rerun same input |
 | Dominant column type mutation | Contract drift check (majority observed type incompatible with contract) | Same as missing column: exit `3`, drift event persisted, checkpoint unchanged | Fix upstream or version the contract and rerun |
-| Isolated wrong-type cell | Contract drift check sees minority type, not dominant | Not drift; row rejected into quarantine by Pydantic | Fix input and replay |
-| Malformed / missing `updated_at` | Watermark filter keeps unparseable rows; validation rejects the row | Row quarantined (watermark never uses unparseable timestamps) | Fix row and replay |
+| Isolated wrong-type cell | Contract drift check sees minority type, not dominant | Not drift; row rejected into quarantine by Pydantic | Fix input and replay with `--replay-before <ts>` |
+| Malformed / missing `updated_at` | Watermark filter keeps unparseable rows; validation rejects the row | Row quarantined (watermark never uses unparseable timestamps) | Fix row and replay with `--replay-before <ts>` |
 | Transient HTTP 5xx, timeout, connection error | `UrllibClient` maps to retryable error | Retries up to `PIPELINE_MAX_ATTEMPTS` with capped exponential backoff; on exhaustion extraction fails | Rerun after upstream recovers; checkpoint unchanged |
 | HTTP 429 | Status code and optional `Retry-After` header | Waits `Retry-After` seconds (capped at backoff max) or falls back to backoff, up to max attempts | Rerun after rate limit clears; checkpoint unchanged |
 | Non-retryable HTTP 4xx, malformed JSON/page, missing CSV, empty CSV | Extraction error without retry (except retryable classes) | Status `failed_extraction`, exit `1`, run record written, checkpoint unchanged | Fix URL/file/payload and rerun |
